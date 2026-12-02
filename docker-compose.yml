@@ -1,0 +1,9 @@
+services:
+  coldmail:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      - "4747:4747"
+    volumes:
+      - ./data:/data

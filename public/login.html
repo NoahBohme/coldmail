@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Log in · Coldmail</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div class="airmail" aria-hidden="true"></div>
+  <main style="max-width:420px">
+    <h1>coldmail</h1>
+    <p class="lead">Enter the password you set in the .env file.</p>
+    <form method="post" action="/login" class="panel">
+      <p class="notice error" id="wrong" hidden>That password is not right.</p>
+      <label class="field"><span>Password</span><input type="password" name="password" autofocus required></label>
+      <button class="primary" type="submit">Log in</button>
+    </form>
+  </main>
+  <script>if (location.search.includes('wrong')) document.getElementById('wrong').hidden = false;</script>
+</body>
+</html>
