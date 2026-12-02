@@ -129,6 +129,7 @@ api.get('/lists/:id/leads', (req, res) => {
 });
 
 function insertLeads(listId, leads) {
+  if (!Array.isArray(leads)) fail('No leads were sent.');
   let added = 0;
   const stmt = 'INSERT OR IGNORE INTO leads (list_id, email, first_name, last_name, company, title, website, notes, extra, created_at) VALUES (?,?,?,?,?,?,?,?,?,?)';
   tx(() => {
@@ -154,9 +155,11 @@ api.post('/lists/import', (req, res) => {
 });
 
 api.post('/lists', (req, res) => {
-  const { name, leads = [], source = 'claude' } = req.body;
+  const { name, leads = [], source = 'claude', job_id } = req.body;
   const listId = Number(run('INSERT INTO lists (name, source, created_at) VALUES (?,?,?)', String(name || 'New leads').slice(0, 120), source, now()).lastInsertRowid);
-  res.json({ id: listId, added: insertLeads(listId, leads) });
+  const added = insertLeads(listId, leads);
+  if (job_id) run('UPDATE jobs SET list_id=? WHERE id=?', listId, job_id);
+  res.json({ id: listId, added });
 });
 
 api.post('/lists/:id/leads', (req, res) => {
@@ -185,19 +188,52 @@ api.post('/find-leads', (req, res) => {
   if (description.length < 10) fail('Describe who you are looking for in a sentence or two.');
   const count = Math.max(5, Math.min(100, int(req.body.count, 20)));
   const id = Number(run('INSERT INTO jobs (kind, input, created_at) VALUES (?,?,?)', 'find_leads', JSON.stringify({ description, count }), now()).lastInsertRowid);
-  findLeads(description, count)
+  // Each search and page visit is saved, so the page can show that Claude is still working.
+  const steps = [];
+  const onProgress = (step) => {
+    steps.push({ ...step, at: now() });
+    run('UPDATE jobs SET progress=? WHERE id=?', JSON.stringify(steps.slice(-300)), id);
+  };
+  findLeads(description, count, onProgress)
     .then((leads) => {
       const known = new Set(all('SELECT email FROM blocked').map((b) => b.email));
-      const fresh = leads.filter((l) => !known.has(l.email.toLowerCase())).map((l) => ({ ...l, email: l.email.toLowerCase(), exists: !!get('SELECT 1 FROM leads WHERE email=?', l.email.toLowerCase()) }));
+      const seen = new Set();
+      const fresh = leads
+        .map((l) => ({ ...l, email: l.email.trim().toLowerCase() }))
+        .filter((l) => !known.has(l.email) && !seen.has(l.email) && seen.add(l.email))
+        .map((l) => ({ ...l, exists: !!get('SELECT 1 FROM leads WHERE email=?', l.email) }));
       run("UPDATE jobs SET status='done', result=? WHERE id=?", JSON.stringify(fresh), id);
     })
     .catch((e) => run("UPDATE jobs SET status='failed', error=? WHERE id=?", e.message, id));
   res.json({ id });
 });
 
+const jobSummary = (j) => {
+  const progress = JSON.parse(j.progress || '[]');
+  const result = JSON.parse(j.result || 'null');
+  const list = j.list_id ? get('SELECT id, name FROM lists WHERE id=?', j.list_id) : null;
+  return {
+    id: j.id, status: j.status, error: j.error, created_at: j.created_at, input: JSON.parse(j.input || 'null'),
+    searches: progress.filter((p) => p.kind === 'search').length,
+    pages: progress.filter((p) => p.kind === 'page').length,
+    last_step_at: progress.at(-1)?.at || null,
+    found: result ? result.length : null,
+    list,
+  };
+};
+
+api.get('/jobs', (req, res) => {
+  res.json(all("SELECT * FROM jobs WHERE kind='find_leads' ORDER BY id DESC LIMIT 30").map(jobSummary));
+});
+
 api.get('/jobs/:id', (req, res) => {
-  const j = get('SELECT * FROM jobs WHERE id=?', req.params.id) || fail('Not found');
-  res.json({ ...j, input: JSON.parse(j.input || 'null'), result: JSON.parse(j.result || 'null') });
+  const j = get('SELECT * FROM jobs WHERE id=?', req.params.id) || fail('This search no longer exists.');
+  res.json({ ...jobSummary(j), progress: JSON.parse(j.progress || '[]').slice(-12), result: JSON.parse(j.result || 'null') });
+});
+
+api.delete('/jobs/:id', (req, res) => {
+  run("DELETE FROM jobs WHERE id=? AND status!='running'", req.params.id);
+  res.json({ ok: true });
 });
 
 // ---------- writing ----------
@@ -237,7 +273,7 @@ api.get('/campaigns', (req, res) => {
 
 api.get('/campaigns/:id', (req, res) => {
   const c = get('SELECT * FROM campaigns WHERE id=?', req.params.id) || fail('Campaign not found');
-  const sends = all(`SELECT s.id, s.status, s.subject, s.body, s.followup_body, s.drafted, s.sent_at, s.followup_at, s.replied_at, s.error,
+  const sends = all(`SELECT s.id, s.lead_id, s.status, s.subject, s.body, s.followup_body, s.drafted, s.sent_at, s.followup_at, s.replied_at, s.error,
     l.email, l.first_name, l.last_name, l.company, i.email inbox
     FROM sends s JOIN leads l ON l.id=s.lead_id LEFT JOIN inboxes i ON i.id=s.inbox_id WHERE s.campaign_id=? ORDER BY s.id`, c.id);
   res.json({ ...c, inbox_ids: JSON.parse(c.inbox_ids), stats: campaignStats(c.id), sends });
@@ -268,27 +304,44 @@ function validateCampaign(b) {
   return c;
 }
 
+// Add leads to a campaign. The same address is only ever emailed once per campaign,
+// and blocked addresses (bounced, asked to stop) are skipped.
+function addLeadsToCampaign(cid, leadIds) {
+  const seen = new Set(all('SELECT l.email FROM sends s JOIN leads l ON l.id=s.lead_id WHERE s.campaign_id=?', cid).map((r) => r.email));
+  let added = 0;
+  for (const leadId of new Set(leadIds.map(Number))) {
+    const lead = get('SELECT l.id, l.email, b.email blocked FROM leads l LEFT JOIN blocked b ON b.email=l.email WHERE l.id=?', leadId);
+    if (!lead || lead.blocked || seen.has(lead.email)) continue;
+    seen.add(lead.email);
+    added += Number(run('INSERT OR IGNORE INTO sends (campaign_id, lead_id) VALUES (?,?)', cid, lead.id).changes);
+  }
+  return added;
+}
+
+// Leads are optional here: they can be added to the campaign later.
 api.post('/campaigns', (req, res) => {
   const c = validateCampaign(req.body);
-  const leadIds = [...new Set((req.body.lead_ids || []).map(Number))];
-  if (!leadIds.length) fail('Pick at least one lead.');
+  const leadIds = req.body.lead_ids || [];
   const id = tx(() => {
     const r = run(`INSERT INTO campaigns (name, status, mode, about, research, subject, body, followup, followup_days, followup_body, inbox_ids, start_hour, end_hour, weekdays_only, created_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       c.name, req.body.start ? 'running' : 'draft', c.mode, c.about, c.research, c.subject, c.body, c.followup, c.followup_days, c.followup_body,
       JSON.stringify(c.inbox_ids), c.start_hour, c.end_hour, c.weekdays_only, now());
     const cid = Number(r.lastInsertRowid);
-    // Same address in several lists = one email.
-    const seen = new Set();
-    for (const leadId of leadIds) {
-      const lead = get('SELECT l.id, l.email, b.email blocked FROM leads l LEFT JOIN blocked b ON b.email=l.email WHERE l.id=?', leadId);
-      if (!lead || lead.blocked || seen.has(lead.email)) continue;
-      seen.add(lead.email);
-      run('INSERT OR IGNORE INTO sends (campaign_id, lead_id) VALUES (?,?)', cid, lead.id);
-    }
+    addLeadsToCampaign(cid, leadIds);
     return cid;
   });
   res.json({ id });
+});
+
+api.post('/campaigns/:id/leads', (req, res) => {
+  const c = get('SELECT * FROM campaigns WHERE id=?', req.params.id) || fail('Campaign not found');
+  const leadIds = req.body.lead_ids || [];
+  if (!leadIds.length) fail('Pick at least one lead.');
+  const added = tx(() => addLeadsToCampaign(c.id, leadIds));
+  // A finished campaign starts again for the new leads.
+  if (added && c.status === 'done') run("UPDATE campaigns SET status='running' WHERE id=?", c.id);
+  res.json({ added, skipped: leadIds.length - added });
 });
 
 api.patch('/campaigns/:id', (req, res) => {

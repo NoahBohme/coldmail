@@ -56,7 +56,7 @@ Answer with JSON only:
   return askJSON({ system, prompt });
 }
 
-export async function findLeads(description, count) {
+export async function findLeads(description, count, onProgress) {
   const system = `You are a careful lead researcher. You find real businesses and people on the public web and their real, publicly listed business email addresses.
 
 Rules:
@@ -71,7 +71,7 @@ ${description}
 
 Search the web, visit the websites, and collect them. When done, answer with JSON only:
 {"leads": [{"email": "", "first_name": "", "last_name": "", "company": "", "title": "", "website": "", "notes": "one short line on why they fit", "source": "the URL where you found the email"}]}`;
-  const out = await askJSON({ system, prompt, web: true });
+  const out = await askJSON({ system, prompt, web: true, onProgress });
   return (Array.isArray(out) ? out : out.leads || []).filter((l) => l && typeof l.email === 'string' && l.email.includes('@'));
 }
 

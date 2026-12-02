@@ -89,6 +89,7 @@ const routes = [
   [/^\/leads$/, viewLeads, 'leads'],
   [/^\/leads\/import$/, viewImport, 'leads'],
   [/^\/leads\/find$/, viewFind, 'leads'],
+  [/^\/leads\/find\/(\d+)$/, viewSearch, 'leads'],
   [/^\/leads\/(\d+)$/, viewList, 'leads'],
   [/^\/replies$/, viewReplies, 'replies'],
   [/^\/replies\/(\d+)$/, viewThread, 'replies'],
@@ -98,7 +99,8 @@ const routes = [
 ];
 
 let renderId = 0;
-async function router() {
+async function router(e) {
+  const refresh = e === 'refresh'; // re-render in place, keep the scroll position
   const [path, query = ''] = location.hash.replace(/^#/, '').split('?');
   const params = new URLSearchParams(query);
   const match = routes.find(([re]) => re.test(path)) || routes[0];
@@ -112,7 +114,7 @@ async function router() {
   } catch (e) {
     app.innerHTML = `<div class="notice error">${esc(e.message)}</div>`;
   }
-  if (id === renderId) window.scrollTo(0, 0);
+  if (id === renderId && !refresh) window.scrollTo(0, 0);
 }
 window.addEventListener('hashchange', router);
 router();
@@ -173,32 +175,63 @@ async function viewCampaigns() {
 
 const EXAMPLE_ABOUT = `I run a small bookkeeping firm in Leeds. We take over monthly bookkeeping and VAT for small restaurants for a fixed £150/month. I want a 15 minute call to see if it is a fit.`;
 
+// Pick leads from a list. Used when creating a campaign and when adding leads to one.
+// `exclude` holds email addresses that are already in the campaign.
+function leadPicker(root, lists, { listId, exclude = new Set() } = {}) {
+  root.innerHTML = `
+    <label class="field"><span>Lead list</span>
+      <select class="lp-list">${lists.map((l) => `<option value="${l.id}" ${String(l.id) === String(listId) ? 'selected' : ''}>${esc(l.name)} (${l.count})</option>`).join('')}</select>
+    </label>
+    <div class="inline" style="margin-bottom:10px"><button type="button" class="link lp-all">Select all</button><button type="button" class="link lp-none">Select none</button><span class="muted small lp-count"></span></div>
+    <div class="lead-picker lp-leads"><div style="padding:14px"><span class="spinner"></span></div></div>`;
+  const boxes = () => $$('.lp-leads input', root);
+  const count = () => { $('.lp-count', root).textContent = `${boxes().filter((c) => c.checked).length} selected`; };
+  const load = async () => {
+    const leads = await api('GET', `/lists/${$('.lp-list', root).value}/leads`);
+    $('.lp-leads', root).innerHTML = leads.length
+      ? leads.map((l) => {
+        const skip = l.blocked ? `${l.blocked}, won't be emailed` : exclude.has(l.email) ? 'already in this campaign' : '';
+        return `<label class="check"><input type="checkbox" value="${l.id}" ${skip ? 'disabled' : 'checked'}>
+          <span>${esc(l.email)} <span class="muted small">${esc([fullName(l), l.company].filter(Boolean).join(', '))}${skip ? ` (${esc(skip)})` : ''}</span></span></label>`;
+      }).join('')
+      : '<div style="padding:14px" class="muted">This list is empty.</div>';
+    count();
+  };
+  $('.lp-list', root).onchange = load;
+  $('.lp-leads', root).onchange = count;
+  $('.lp-all', root).onclick = () => { boxes().filter((c) => !c.disabled).forEach((c) => (c.checked = true)); count(); };
+  $('.lp-none', root).onclick = () => { boxes().forEach((c) => (c.checked = false)); count(); };
+  return {
+    ready: load(),
+    listId: () => $('.lp-list', root).value,
+    selected: () => boxes().filter((c) => c.checked).map((c) => Number(c.value)),
+  };
+}
+
 async function viewNewCampaign(params) {
   const [lists, inboxes] = await Promise.all([api('GET', '/lists'), api('GET', '/inboxes')]);
-  if (!lists.length || !inboxes.length) {
+  if (!inboxes.length) {
     app.innerHTML = `
       <h1>New campaign</h1>
       <div class="panel empty">
-        <h2>First, ${!inboxes.length ? 'connect an inbox' : 'add some leads'}</h2>
-        <p class="muted">A campaign sends emails from your inbox to a list of leads.</p>
-        <a class="btn primary" href="${!inboxes.length ? '#/inboxes/add' : '#/leads'}">${!inboxes.length ? 'Connect inbox' : 'Add leads'}</a>
+        <h2>First, connect an inbox</h2>
+        <p class="muted">A campaign sends emails from your own inbox.</p>
+        <a class="btn primary" href="#/inboxes/add">Connect inbox</a>
       </div>`;
     return;
   }
 
-  const listId = params.get('list') || lists[0].id;
+  const listId = params.get('list') || lists[0]?.id;
   app.innerHTML = `
     <h1>New campaign</h1>
     <p class="lead">Fill in the four parts below, then press Start sending.</p>
-    <label class="field"><span>Campaign name</span><input type="text" id="name" value="${esc(`${lists.find((l) => String(l.id) === String(listId))?.name || 'Campaign'}, ${new Date().toLocaleDateString([], { day: 'numeric', month: 'short' })}`)}"></label>
+    <label class="field"><span>Campaign name</span><input type="text" id="name" value="${esc(`${lists.find((l) => String(l.id) === String(listId))?.name || 'New campaign'}, ${new Date().toLocaleDateString([], { day: 'numeric', month: 'short' })}`)}"></label>
 
     <div class="section">
-      <div class="section-head"><span class="n">1</span><div><h2>Who gets it</h2><p>Pick a list, then untick anyone you want to skip.</p></div></div>
-      <label class="field"><span>Lead list</span>
-        <select id="list">${lists.map((l) => `<option value="${l.id}" ${String(l.id) === String(listId) ? 'selected' : ''}>${esc(l.name)} (${l.count})</option>`).join('')}</select>
-      </label>
-      <div class="inline" style="margin-bottom:10px"><button class="link" id="all">Select all</button><button class="link" id="none">Select none</button><span class="muted small" id="picked"></span></div>
-      <div class="lead-picker" id="leads"><div style="padding:14px"><span class="spinner"></span></div></div>
+      <div class="section-head"><span class="n">1</span><div><h2>Who gets it</h2><p>${lists.length ? "Pick a list, then untick anyone you want to skip. You can add more leads later." : 'You can add leads now or after saving the campaign.'}</p></div></div>
+      ${lists.length
+        ? '<div id="picker"></div>'
+        : '<div class="notice">You don\'t have any leads yet. Save the campaign, then add leads from the campaign page. Or <a href="#/leads">add leads first</a>.</div>'}
     </div>
 
     <div class="section">
@@ -255,21 +288,8 @@ async function viewNewCampaign(params) {
       <button id="save-btn">Save for later</button>
     </div>`;
 
-  // Leads picker
-  async function loadLeads() {
-    const leads = await api('GET', `/lists/${$('#list').value}/leads`);
-    $('#leads').innerHTML = leads.length
-      ? leads.map((l) => `<label class="check"><input type="checkbox" name="lead" value="${l.id}" ${l.blocked ? 'disabled' : 'checked'}>
-          <span>${esc(l.email)} <span class="muted small">${esc([fullName(l), l.company].filter(Boolean).join(', '))}${l.blocked ? ` (${esc(l.blocked)}, won't be emailed)` : ''}</span></span></label>`).join('')
-      : '<div style="padding:14px" class="muted">This list is empty.</div>';
-    updatePicked();
-  }
-  const updatePicked = () => { $('#picked').textContent = `${$$('input[name=lead]:checked').length} selected`; };
-  $('#list').onchange = loadLeads;
-  $('#leads').onchange = updatePicked;
-  $('#all').onclick = () => { $$('input[name=lead]:not(:disabled)').forEach((c) => (c.checked = true)); updatePicked(); };
-  $('#none').onclick = () => { $$('input[name=lead]').forEach((c) => (c.checked = false)); updatePicked(); };
-  await loadLeads();
+  const picker = lists.length ? leadPicker($('#picker'), lists, { listId }) : null;
+  await picker?.ready;
 
   // Writing mode
   const mode = () => $('input[name=mode]:checked').value;
@@ -287,7 +307,7 @@ async function viewNewCampaign(params) {
 
   // Placeholder buttons
   const extraKeys = new Set();
-  const firstLeads = await api('GET', `/lists/${$('#list').value}/leads`).catch(() => []);
+  const firstLeads = picker ? await api('GET', `/lists/${picker.listId()}/leads`).catch(() => []) : [];
   firstLeads.slice(0, 50).forEach((l) => Object.keys(l.extra || {}).forEach((k) => extraKeys.add(k)));
   const vars = ['first_name|there', 'company', 'title', 'website', ...extraKeys];
   $$('.vars').forEach((box) => {
@@ -302,7 +322,7 @@ async function viewNewCampaign(params) {
     };
   });
 
-  const selectedLeads = () => $$('input[name=lead]:checked').map((c) => Number(c.value));
+  const selectedLeads = () => picker?.selected() || [];
   const selectedInboxes = () => $$('input[name=inbox]:checked').map((c) => Number(c.value));
 
   $('#write').onclick = (e) => busy(e.currentTarget, 'Claude is writing…', async () => {
@@ -348,7 +368,7 @@ async function viewNewCampaign(params) {
     };
     await busy(btn, 'Saving…', async () => {
       const { id } = await api('POST', '/campaigns', body);
-      toast(start ? 'Campaign started.' : 'Campaign saved.');
+      toast(!body.lead_ids.length ? 'Campaign saved. Add leads to start sending.' : start ? 'Campaign started.' : 'Campaign saved.');
       go(`/campaigns/${id}`);
     });
   }
@@ -370,13 +390,22 @@ async function viewCampaign(id) {
     <div class="page-head">
       <div><h1>${esc(c.name)}</h1><div class="inline">${pill(c.status)}<span class="muted small">${c.mode === 'ai' ? 'Claude writes each email' : 'Template'}, sends ${c.start_hour}:00 to ${c.end_hour}:00${c.weekdays_only ? ' on weekdays' : ''}</span></div></div>
       <div class="actions">
+        <button id="add-leads">Add leads</button>
         ${c.status === 'running' ? '<button id="pause">Pause</button>' : ''}
         ${c.status === 'draft' || c.status === 'paused' ? '<button class="primary" id="resume">Start sending</button>' : ''}
         <button class="danger" id="delete">Delete</button>
       </div>
     </div>
 
-    ${outside ? `<div class="notice">It's outside the sending hours right now. Emails go out from ${c.start_hour}:00.</div>` : ''}
+    <div class="panel" id="add-panel" hidden>
+      <h2>Add leads to this campaign</h2>
+      <p>New leads get the same email${c.mode === 'ai' ? ', written by Claude for each of them' : ''}. Anyone already in the campaign is skipped.</p>
+      <div id="add-picker"></div>
+      <div class="actions"><button class="primary" id="add-save">Add selected leads</button><button id="add-cancel">Cancel</button></div>
+    </div>
+
+    ${!c.sends.length ? `<div class="notice">This campaign has no leads yet. ${c.status === 'running' ? 'It starts sending as soon as you add some.' : 'Add some, then press Start sending.'}</div>` : ''}
+    ${outside && c.sends.length ? `<div class="notice">It's outside the sending hours right now. Emails go out from ${c.start_hour}:00.</div>` : ''}
     ${running && c.mode === 'ai' ? '<div class="notice">Claude writes the emails a few at a time, just before they go out. You can read and change each one below before it is sent.</div>' : ''}
     ${c.status === 'paused' && c.sends.some((x) => x.error) ? `<div class="notice error">Paused because of a problem: ${esc(c.sends.find((x) => x.error).error)}</div>` : ''}
 
@@ -412,6 +441,26 @@ async function viewCampaign(id) {
         </div>
         <div class="send-detail" id="send-${x.id}" hidden style="padding:0 20px 20px"></div>`).join('')}
     </div>`;
+
+  $('#add-leads').onclick = async () => {
+    const lists = await api('GET', '/lists');
+    const panel = $('#add-panel');
+    panel.hidden = false;
+    if (!lists.length) {
+      $('#add-picker').innerHTML = '<p class="muted">You have no leads yet. <a href="#/leads">Upload a spreadsheet or find leads with Claude</a> first.</p>';
+      $('#add-save').hidden = true;
+    } else {
+      const picker = leadPicker($('#add-picker'), lists, { listId: lists[0].id, exclude: new Set(c.sends.map((x) => x.email)) });
+      $('#add-save').onclick = (e) => busy(e.currentTarget, 'Adding…', async () => {
+        const r = await api('POST', `/campaigns/${id}/leads`, { lead_ids: picker.selected() });
+        toast(`Added ${plural(r.added, 'lead')}${r.skipped ? `, skipped ${r.skipped}` : ''}.`);
+        router();
+      });
+    }
+    $('#add-cancel').onclick = () => { panel.hidden = true; };
+    panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  if (!c.sends.length) $('#add-leads').classList.add('primary');
 
   $('#pause')?.addEventListener('click', (e) => busy(e.currentTarget, 'Pausing…', async () => { await api('PATCH', `/campaigns/${id}`, { status: 'paused' }); router(); }));
   $('#resume')?.addEventListener('click', (e) => busy(e.currentTarget, 'Starting…', async () => { await api('PATCH', `/campaigns/${id}`, { status: 'running' }); toast('Campaign started.'); router(); }));
@@ -463,7 +512,7 @@ async function viewCampaign(id) {
 // ---------- leads ----------
 
 async function viewLeads() {
-  const lists = await api('GET', '/lists');
+  const [lists, jobs] = await Promise.all([api('GET', '/lists'), api('GET', '/jobs')]);
   app.innerHTML = `
     <div class="page-head">
       <div><h1>Leads</h1><p class="lead">The people you want to email, in lists.</p></div>
@@ -478,7 +527,13 @@ async function viewLeads() {
         <h2>No leads yet</h2>
         <p class="muted">Upload a CSV file from Excel, Google Sheets or any lead tool. It needs a column called <b>email</b>; columns like <b>first name</b>, <b>company</b> and <b>website</b> are used too.</p>
         <p class="muted">Or describe your ideal customer and Claude searches the web for them.</p>
-      </div>`}`;
+      </div>`}
+    ${jobs.length ? `<h2 style="margin:32px 0 12px">Searches by Claude</h2>${searchRows(jobs.slice(0, 8))}` : ''}`;
+  // Refresh while a search is running, so its progress stays current.
+  if (jobs.some((j) => j.status === 'running')) {
+    const myRender = renderId;
+    setTimeout(() => { if (renderId === myRender) router('refresh'); }, 5000);
+  }
 }
 
 async function viewImport() {
@@ -516,14 +571,40 @@ async function viewImport() {
   });
 }
 
-async function viewFind() {
+function ago(ts) {
+  const sec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (sec < 60) return `${sec} seconds ago`;
+  const min = Math.round(sec / 60);
+  if (min < 60) return `${plural(min, 'minute')} ago`;
+  return when(ts);
+}
+
+function searchStatus(j) {
+  if (j.status === 'running') {
+    const work = j.searches || j.pages ? `${plural(j.searches, 'search', 'searches')}, ${plural(j.pages, 'page')} read` : 'Starting';
+    return `Searching now. ${work}`;
+  }
+  if (j.status === 'failed') return `Stopped: ${j.error}`;
+  if (j.list) return `Found ${plural(j.found, 'lead')}, saved to "${j.list.name}"`;
+  return `Found ${plural(j.found, 'lead')}. Not saved yet`;
+}
+
+const searchRows = (jobs) => `<div class="rows">${jobs.map((j) => `
+  <a class="row" href="#/leads/find/${j.id}">
+    <div class="grow"><div class="title">${esc(j.input?.description)}</div><div class="sub">${esc(searchStatus(j))}</div></div>
+    ${j.status === 'running' ? '<span class="spinner" aria-label="Searching"></span>' : ''}
+    <span class="muted small">${esc(when(j.created_at))}</span>
+  </a>`).join('')}</div>`;
+
+async function viewFind(params) {
+  const jobs = await api('GET', '/jobs');
   app.innerHTML = `
     <p><a href="#/leads">Leads</a></p>
     <h1>Find leads with Claude</h1>
     <p class="lead">Describe who you want to reach. Claude searches the web and only keeps people whose email is published.</p>
     <div class="panel">
       <label class="field"><span>Who are you looking for?</span>
-        <textarea id="desc" placeholder="Independent dental clinics in Manchester with their own website. Ideally the owner or practice manager."></textarea>
+        <textarea id="desc" placeholder="Independent dental clinics in Manchester with their own website. Ideally the owner or practice manager.">${esc(params?.get('q') || '')}</textarea>
         <small>Be specific about the kind of business, the place, and the person's role.</small>
       </label>
       <div class="inline">
@@ -531,36 +612,49 @@ async function viewFind() {
         <button class="primary" id="go">Find leads</button>
       </div>
     </div>
-    <div id="results"></div>`;
+    ${jobs.length ? `<h2 style="margin:28px 0 12px">Your searches</h2>${searchRows(jobs)}` : ''}`;
 
-  const showJob = async (jobId) => {
-    const res = $('#results');
-    res.innerHTML = `<div class="panel"><p><span class="spinner"></span> &nbsp;Claude is searching the web. This usually takes 3 to 10 minutes.</p><p class="muted small">You can leave this page. Come back here to see the results.</p></div>`;
-    $('#go').disabled = true;
-    while (location.hash.startsWith('#/leads/find')) {
-      const job = await api('GET', `/jobs/${jobId}`);
-      if (job.status === 'running') { await new Promise((r) => setTimeout(r, 4000)); continue; }
-      $('#go').disabled = false;
-      if (job.status === 'failed') {
-        res.innerHTML = `<div class="notice error">${esc(job.error)}</div>`;
-        localStorage.removeItem('findJob');
-        return;
-      }
-      $('#desc').value = job.input.description;
-      renderResults(job.result || [], job.input.description);
-      return;
-    }
+  $('#go').onclick = (e) => busy(e.currentTarget, 'Starting…', async () => {
+    const { id } = await api('POST', '/find-leads', { description: $('#desc').value, count: $('#count').value });
+    go(`/leads/find/${id}`);
+  });
+}
+
+async function viewSearch(jobId) {
+  const myRender = renderId;
+  let job = await api('GET', `/jobs/${jobId}`);
+  const stepText = (p) => (p.kind === 'search' ? `Searched for "${p.text}"` : `Read ${p.text.replace(/^https?:\/\/(www\.)?/, '').slice(0, 90)}`);
+
+  const draw = () => {
+    const running = job.status === 'running';
+    app.innerHTML = `
+      <p><a href="#/leads/find">Find leads</a></p>
+      <h1>Lead search</h1>
+      <blockquote class="search-query">${esc(job.input?.description)}</blockquote>
+      <p class="muted">Up to ${job.input?.count} leads, started ${esc(new Date(job.created_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))}</p>
+      ${running ? `
+        <div class="panel">
+          <p><span class="spinner"></span> &nbsp;<b>Claude is searching the web.</b> This usually takes 3 to 10 minutes.</p>
+          <p class="muted small">${plural(job.searches, 'search', 'searches')} and ${plural(job.pages, 'page')} so far${job.last_step_at ? `, last one ${ago(job.last_step_at)}` : ''}. You can close this page; the search keeps going as long as Coldmail is running, and you'll find it under Leads.</p>
+          ${job.progress.length ? `<ul class="steps-log">${job.progress.slice().reverse().map((p) => `<li>${esc(stepText(p))}</li>`).join('')}</ul>` : ''}
+        </div>` : ''}
+      ${job.status === 'failed' ? `<div class="notice error">${esc(job.error)}</div>
+        <a class="btn primary" href="#/leads/find?q=${encodeURIComponent(job.input?.description || '')}">Try again</a>` : ''}
+      <div id="results"></div>`;
+    if (job.status === 'done') renderResults();
   };
 
-  const renderResults = (leads, description) => {
+  const renderResults = () => {
+    const leads = job.result || [];
     const res = $('#results');
     if (!leads.length) {
-      res.innerHTML = '<div class="notice warn">Claude did not find anyone with a published email. Try a broader description or a bigger area.</div>';
+      res.innerHTML = `<div class="notice warn">Claude did not find anyone with a published email. Try a broader description or a bigger area.</div>
+        <a class="btn primary" href="#/leads/find?q=${encodeURIComponent(job.input.description)}">Search again</a>`;
       return;
     }
     res.innerHTML = `
       <h2 style="margin:8px 0 12px">Found ${plural(leads.length, 'lead')}</h2>
-      <p class="muted">Untick anyone you don't want. Leads you already have are unticked.</p>
+      ${job.list ? `<div class="notice">Saved to <a href="#/leads/${job.list.id}">${esc(job.list.name)}</a>. You can save them to another list too.</div>` : '<p class="muted">Untick anyone you don\'t want. Leads you already have are unticked.</p>'}
       <div class="table-wrap"><table class="leads">
         <thead><tr><th></th><th>Email</th><th>Name</th><th>Company</th><th>Why</th></tr></thead>
         <tbody>${leads.map((l, i) => `<tr>
@@ -571,31 +665,31 @@ async function viewFind() {
           <td class="muted small">${esc(l.notes)}${l.source ? `<br><a href="${esc(l.source)}" target="_blank" rel="noopener noreferrer">source</a>` : ''}</td>
         </tr>`).join('')}</tbody></table></div>
       <div class="panel">
-        <label class="field"><span>Save to a new list called</span><input type="text" id="save-name" value="${esc(description.slice(0, 60))}"></label>
+        <label class="field"><span>Save to a new list called</span><input type="text" id="save-name" value="${esc(job.input.description.slice(0, 60))}"></label>
         <button class="primary" id="save">Save selected leads</button>
       </div>`;
     $('#save').onclick = (e) => busy(e.currentTarget, 'Saving…', async () => {
       const picked = $$('.pick:checked').map((c) => leads[Number(c.dataset.i)]);
       if (!picked.length) throw new Error('Tick at least one lead.');
-      const r = await api('POST', '/lists', { name: $('#save-name').value, leads: picked, source: 'claude' });
-      localStorage.removeItem('findJob');
+      const r = await api('POST', '/lists', { name: $('#save-name').value, leads: picked, source: 'claude', job_id: job.id });
       toast(`Saved ${plural(r.added, 'lead')}.`);
       go(`/leads/${r.id}`);
     });
   };
 
-  $('#go').onclick = (e) => busy(e.currentTarget, 'Starting…', async () => {
-    const { id } = await api('POST', '/find-leads', { description: $('#desc').value, count: $('#count').value });
-    localStorage.setItem('findJob', id);
-    showJob(id);
-  });
-
-  const pending = localStorage.getItem('findJob');
-  if (pending) showJob(pending).catch(() => localStorage.removeItem('findJob'));
+  draw();
+  // Keep the page up to date while Claude works.
+  while (job.status === 'running') {
+    await new Promise((r) => setTimeout(r, 3000));
+    if (renderId !== myRender) return;
+    job = await api('GET', `/jobs/${jobId}`);
+    if (renderId !== myRender) return;
+    draw();
+  }
 }
 
 async function viewList(id) {
-  const [lists, leads] = await Promise.all([api('GET', '/lists'), api('GET', `/lists/${id}/leads`)]);
+  const [lists, leads, campaigns] = await Promise.all([api('GET', '/lists'), api('GET', `/lists/${id}/leads`), api('GET', '/campaigns')]);
   const list = lists.find((l) => String(l.id) === String(id));
   if (!list) throw new Error('This list no longer exists.');
   const extraKeys = [...new Set(leads.flatMap((l) => Object.keys(l.extra || {})))].slice(0, 3);
@@ -609,6 +703,12 @@ async function viewList(id) {
         <a class="btn primary" href="#/campaigns/new?list=${list.id}">Email these leads</a>
       </div>
     </div>
+    ${campaigns.length && leads.length ? `
+      <div class="panel inline">
+        <span>Add everyone in this list to</span>
+        <select id="to-campaign" style="width:auto">${campaigns.map((c) => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select>
+        <button id="add-to">Add</button>
+      </div>` : ''}
     <div class="table-wrap"><table class="leads">
       <thead><tr><th>Email</th><th>Name</th><th>Company</th>${extraKeys.map((k) => `<th>${esc(k.replace(/_/g, ' '))}</th>`).join('')}<th></th></tr></thead>
       <tbody>${leads.map((l) => `<tr>
@@ -618,6 +718,13 @@ async function viewList(id) {
         ${extraKeys.map((k) => `<td>${esc(l.extra[k] || '')}</td>`).join('')}
         <td class="x"><button class="link danger" data-del="${l.id}" aria-label="Remove ${esc(l.email)}">Remove</button></td>
       </tr>`).join('')}</tbody></table></div>`;
+
+  $('#add-to')?.addEventListener('click', (e) => busy(e.currentTarget, 'Adding…', async () => {
+    const cid = $('#to-campaign').value;
+    const r = await api('POST', `/campaigns/${cid}/leads`, { lead_ids: leads.filter((l) => !l.blocked).map((l) => l.id) });
+    toast(`Added ${plural(r.added, 'lead')}${r.skipped ? `. ${r.skipped} were already in it or can't be emailed` : ''}.`);
+    go(`/campaigns/${cid}`);
+  }));
 
   $('#rename').onclick = async () => {
     const name = prompt('New name for this list', list.name);

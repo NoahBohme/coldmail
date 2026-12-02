@@ -12,8 +12,9 @@ It does one thing and nothing else. It's not a CRM and there's no "advanced" tab
 
 ## What it does
 
-- **Find leads with Claude.** Describe who you want to reach ("independent dental clinics in Manchester"). Claude searches the web and brings back real businesses with a published email address and a link to where it found it. You tick the ones you want to keep.
+- **Find leads with Claude.** Describe who you want to reach ("independent dental clinics in Manchester"). Claude searches the web and brings back real businesses with a published email address and a link to where it found it. You can watch each search and page visit as it happens, close the page and come back later (every search is listed under Leads), then tick the ones you want to keep.
 - **Or upload a spreadsheet.** Any CSV file with an `email` column works. Other columns (name, company, city, and so on) can be used in your emails.
+- **Add leads any time.** Create a campaign first and add leads later, or keep adding new leads to a running campaign. Nobody gets the same campaign twice.
 - **Three ways to write**, picked per campaign:
   1. **Claude writes each email.** Every lead gets a different, personal email. Claude can visit each lead's website first.
   2. **Claude writes a template.** One email with blanks like `{{first_name}}`, which you can edit.

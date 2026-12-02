@@ -145,7 +145,9 @@ async function sendTick() {
   for (const c of campaigns) {
     const left = get(
       `SELECT COUNT(*) n FROM sends WHERE campaign_id=? AND (status IN ('queued','sending') OR (status='sent' AND ?))`, c.id, c.followup ? 1 : 0).n;
-    if (!left) run("UPDATE campaigns SET status='done' WHERE id=?", c.id);
+    // A campaign without leads yet keeps waiting for them.
+    const total = get('SELECT COUNT(*) n FROM sends WHERE campaign_id=?', c.id).n;
+    if (total && !left) run("UPDATE campaigns SET status='done' WHERE id=?", c.id);
   }
 }
 

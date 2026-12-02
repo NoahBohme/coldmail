@@ -133,6 +133,13 @@ CREATE INDEX IF NOT EXISTS idx_messages_mid ON messages(message_id);
 CREATE INDEX IF NOT EXISTS idx_leads_email ON leads(email);
 `);
 
+// Columns added after the first release.
+const addColumn = (table, column, type) => {
+  if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+};
+addColumn('jobs', 'progress', "TEXT DEFAULT '[]'");
+addColumn('jobs', 'list_id', 'INTEGER');
+
 // Jobs that were running when the app stopped will never finish.
 db.prepare("UPDATE jobs SET status='failed', error='The app was restarted while this was running.' WHERE status='running'").run();
 
