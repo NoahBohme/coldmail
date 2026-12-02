@@ -31,13 +31,9 @@ It does one thing and nothing else. It's not a CRM and there's no "advanced" tab
 
 ## Install it on your computer (about 10 minutes)
 
-You need a **Mac, Windows or Linux** computer and a **Claude subscription** (Pro or Max).
+You need a **Mac, Windows or Linux** computer and a **Claude subscription** (Pro or Max). There's nothing else to install: Coldmail fetches what it needs on the first start.
 
-### 1. Install Node.js
-
-Go to **[nodejs.org](https://nodejs.org)**, download the **LTS** version and install it like any other program. Click "Next" until it's done.
-
-### 2. Install Claude Code and log in
+### 1. Install Claude Code and log in
 
 Follow the steps at **[claude.com/claude-code](https://claude.com/claude-code)**. When it's installed, open a terminal:
 
@@ -46,11 +42,11 @@ Follow the steps at **[claude.com/claude-code](https://claude.com/claude-code)**
 
 Type `claude`, press Enter, and log in with your Claude account. You only do this once. Then close the terminal.
 
-### 3. Download Coldmail
+### 2. Download Coldmail
 
 At the top of this page, click the green **Code** button, then **Download ZIP**. Unzip it somewhere you'll find it again, such as your Documents folder.
 
-### 4. Start it
+### 3. Start it
 
 Open the unzipped folder and double-click:
 
@@ -58,11 +54,11 @@ Open the unzipped folder and double-click:
 - **Windows:** `start.bat`. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**.
 - **Linux:** run `./start.sh`.
 
-The first start takes about a minute while it sets itself up. Then Coldmail opens in your browser at **http://localhost:4747**.
+The first start takes a minute or two while it sets itself up. Coldmail runs on Node.js 22.13 or newer; if your computer has an older Node.js (or none), it downloads its own copy into a hidden `.node` folder inside the Coldmail folder. Nothing is installed on the rest of your computer. Then Coldmail opens in your browser at **http://localhost:4747**.
 
 **Keep the window that opened running while you send.** Coldmail only sends and checks for replies while it's running and your computer is awake. Close the window to stop it.
 
-### 5. Follow the three steps on screen
+### 4. Follow the three steps on screen
 
 1. **Connect an inbox** (see below).
 2. **Add leads.** Upload a spreadsheet, or let Claude find some.
